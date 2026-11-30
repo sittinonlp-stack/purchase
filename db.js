@@ -1237,6 +1237,22 @@
       channel.on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'worker_teams' },
         (p) => handlers.onTeamDelete?.(p.old.id));
 
+      // ── บัญชีบริษัท: ค่าดำเนินการ (sync สดเวลาอนุมัติ/แก้/ลบจากเครื่องอื่น) ──
+      channel.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'company_expenses' },
+        (p) => handlers.onCompanyExpenseInsert?.(dbCompanyExpense(p.new)));
+      channel.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'company_expenses' },
+        (p) => handlers.onCompanyExpenseUpdate?.(dbCompanyExpense(p.new)));
+      channel.on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'company_expenses' },
+        (p) => handlers.onCompanyExpenseDelete?.(p.old.id));
+
+      // ── บัญชีบริษัท: ประเภทค่าใช้จ่าย ──
+      channel.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'company_expense_categories' },
+        (p) => handlers.onCompanyCatInsert?.(dbCompanyCat(p.new)));
+      channel.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'company_expense_categories' },
+        (p) => handlers.onCompanyCatUpdate?.(dbCompanyCat(p.new)));
+      channel.on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'company_expense_categories' },
+        (p) => handlers.onCompanyCatDelete?.(p.old.id));
+
       channel.subscribe((status) => {
         console.log('[RT] ' + channelName + ' status:', status);
         handlers.onStatusChange?.(status);

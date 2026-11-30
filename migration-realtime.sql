@@ -20,7 +20,9 @@ BEGIN
     'labor_categories',
     'lump_labor_categories',
     'other_categories',
-    'worker_teams'
+    'worker_teams',
+    'company_expenses',
+    'company_expense_categories'
   ] LOOP
     BEGIN
       EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE %I', tbl);
@@ -50,7 +52,9 @@ BEGIN
     'labor_categories',
     'lump_labor_categories',
     'other_categories',
-    'worker_teams'
+    'worker_teams',
+    'company_expenses',
+    'company_expense_categories'
   ] LOOP
     BEGIN
       EXECUTE format('ALTER TABLE %I REPLICA IDENTITY FULL', tbl);

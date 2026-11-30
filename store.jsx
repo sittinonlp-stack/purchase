@@ -698,6 +698,15 @@ window.AppProvider = function AppProvider({ children }) {
       onTeamUpdate: upsertById(setWorkerTeams),
       onTeamDelete: removeById(setWorkerTeams),
 
+      // บัญชีบริษัท: ค่าดำเนินการ (อนุมัติ/แก้/ลบ → เห็นสดทุกเครื่อง)
+      onCompanyExpenseInsert: upsertById(setCompanyExpenses),
+      onCompanyExpenseUpdate: upsertById(setCompanyExpenses),
+      onCompanyExpenseDelete: removeById(setCompanyExpenses),
+      // บัญชีบริษัท: ประเภทค่าใช้จ่าย
+      onCompanyCatInsert: upsertById(setCompanyExpenseCats),
+      onCompanyCatUpdate: upsertById(setCompanyExpenseCats),
+      onCompanyCatDelete: removeById(setCompanyExpenseCats),
+
       onStatusChange: (status) => {
         if (status === 'SUBSCRIBED') console.log('[RT] ✓ Realtime พร้อมใช้งาน');
         if (status === 'CHANNEL_ERROR') console.warn('[RT] ⚠ Realtime error — fallback to manual refresh');
