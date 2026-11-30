@@ -70,23 +70,32 @@ function loanPaymentsByMonth(creditors, fromDate, toDate) {
   const byMonth = {}; let total = 0;
   const fromYm = fromDate ? fromDate.slice(0, 7) : null;
   const toYm = isUnboundedTo(toDate) ? null : toDate.slice(0, 7);
+  const addAt = (ym, amt) => {
+    if (!ym || !(amt > 0)) return;
+    if (fromYm && ym < fromYm) return;
+    if (toYm && ym > toYm) return;
+    byMonth[ym] = (byMonth[ym] || 0) + amt;
+    total += amt;
+  };
   (creditors || []).forEach(c => {
     const monthly = Number(c.monthlyPayment) || 0;
+    // (1) งวดเดิมแบบนับจำนวน (paid_installments) — แมปตามกำหนดชำระจากวันเริ่มผ่อน
     const paid = Math.max(0, Math.round(Number(c.paidInstallments) || 0));
-    if (monthly <= 0 || paid <= 0 || !c.startDate) return;
-    const start = new Date(c.startDate + 'T00:00:00');
-    if (isNaN(start)) return;
-    const sy = start.getFullYear(), sm = start.getMonth(); // เวลาท้องถิ่น
-    for (let i = 0; i < paid; i++) {
-      const idx = sm + i;
-      const y = sy + Math.floor(idx / 12);
-      const m = (idx % 12) + 1;
-      const ym = `${y}-${String(m).padStart(2, '0')}`;
-      if (fromYm && ym < fromYm) continue;
-      if (toYm && ym > toYm) continue;
-      byMonth[ym] = (byMonth[ym] || 0) + monthly;
-      total += monthly;
+    if (monthly > 0 && paid > 0 && c.startDate) {
+      const start = new Date(c.startDate + 'T00:00:00');
+      if (!isNaN(start)) {
+        const sy = start.getFullYear(), sm = start.getMonth(); // เวลาท้องถิ่น
+        for (let i = 0; i < paid; i++) {
+          const idx = sm + i;
+          const y = sy + Math.floor(idx / 12);
+          const m = (idx % 12) + 1;
+          addAt(`${y}-${String(m).padStart(2, '0')}`, monthly);
+        }
+      }
     }
+    // (2) ยอดจ่ายที่พิมพ์เอง (meta.payments) — แมปตามเดือนของ "วันที่จ่ายจริง"
+    const payments = Array.isArray(c.meta && c.meta.payments) ? c.meta.payments : [];
+    payments.forEach(p => { if (p && p.date) addAt(p.date.slice(0, 7), Number(p.amount) || 0); });
   });
   return { byMonth, total };
 }
@@ -5598,8 +5607,10 @@ function CreditorModal({ open, onClose, initial }) {
 
   const IS = { background:'var(--bg-2)', border:'1px solid var(--line)', borderRadius:8, padding:'8px 12px', fontSize:13, color:'var(--ink-1)', fontFamily:'inherit', width:'100%', outline:'none', boxSizing:'border-box' };
   const LS = { fontSize:12, color:'var(--ink-3)', marginBottom:5, display:'block' };
-  const remain = Math.max(0, (Number(total)||0) - (Number(paid)||0));
-  const previewOut = (Number(monthly)||0) * remain;
+  const prevPayTotal = (Array.isArray(initial?.meta?.payments)?initial.meta.payments:[]).reduce((s,p)=>s+(Number(p&&p.amount)||0),0);
+  const totalRepay = (Number(monthly)||0) * (Number(total)||0);
+  const paidAmount = (Number(monthly)||0) * (Number(paid)||0) + prevPayTotal;
+  const previewOut = Math.max(0, totalRepay - paidAmount);
 
   return (
     <window.Modal open={open} onClose={onClose} title={initial?.id ? 'แก้ไขเจ้าหนี้ / เงินกู้' : 'เพิ่มเจ้าหนี้ / เงินกู้'} width={500}
@@ -5615,13 +5626,75 @@ function CreditorModal({ open, onClose, initial }) {
         </div>
         <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr 1fr', gap:14 }}>
           <div><label style={LS}>จำนวนงวดทั้งหมด</label><input type="number" min="1" step="1" style={IS} value={total} onChange={e=>setTotal(e.target.value)} placeholder="เช่น 12" /></div>
-          <div><label style={LS}>ชำระแล้ว (งวด)</label><input type="number" min="0" step="1" style={IS} value={paid} onChange={e=>setPaid(e.target.value)} placeholder="0" /></div>
+          <div><label style={LS}>ชำระแล้ว (งวด) · ยอดยกมา</label><input type="number" min="0" step="1" style={IS} value={paid} onChange={e=>setPaid(e.target.value)} placeholder="0" title="จำนวนงวดที่จ่ายไปแล้วก่อนเริ่มบันทึกแบบพิมพ์ยอด — การจ่ายรายครั้งหลังจากนี้ให้กดปุ่ม 'บันทึกจ่าย' ที่การ์ด" /></div>
           <div><label style={LS}>เริ่มผ่อนงวดแรก</label><input type="date" style={IS} value={startDate} onChange={e=>setStartDate(e.target.value)} /></div>
         </div>
         <div><label style={LS}>หมายเหตุ</label><input style={IS} value={note} onChange={e=>setNote(e.target.value)} placeholder="เช่น กู้มาหมุนซื้อวัสดุ" /></div>
         <div style={{ padding:'10px 14px', borderRadius:9, background:'rgba(220,38,38,0.06)', border:'1px solid rgba(220,38,38,0.2)' }}>
-          <div className="row between"><span className="text-small text-muted">เหลืออีก {remain} งวด · ยอดค้างชำระ</span><span className="mono" style={{ color:'#dc2626', fontWeight:700 }}>฿{fmt(previewOut)}</span></div>
+          <div className="row between"><span className="text-small text-muted">จ่ายแล้ว ฿{fmt(paidAmount)} / ฿{fmt(totalRepay)}{prevPayTotal>0?` (รวมพิมพ์เอง ฿${fmt(prevPayTotal)})`:''} · ยอดค้างชำระ</span><span className="mono" style={{ color:'#dc2626', fontWeight:700 }}>฿{fmt(previewOut)}</span></div>
         </div>
+      </div>
+    </window.Modal>
+  );
+}
+
+// ---- Modal: บันทึกจ่ายเจ้าหนี้ (พิมพ์ยอดเอง — บางเดือนจ่ายมาก/น้อยกว่าค่างวด) ----
+function CreditorPayModal({ open, creditor, stat, onClose, onSave }) {
+  const [amount, setAmount] = useState('');
+  const [date, setDate]     = useState(todayStr());
+  const [note, setNote]     = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    // ตั้งค่าเริ่มต้น = ค่างวด/เดือน (แก้ไขเป็นยอดจริงได้) แต่ไม่เกินยอดค้าง
+    const monthly = Number(creditor?.monthlyPayment)||0;
+    const out = Number(stat?.outstanding)||0;
+    const def = monthly>0 ? Math.min(monthly, out||monthly) : '';
+    setAmount(def ? String(Math.round(def*100)/100) : '');
+    setDate(todayStr());
+    setNote('');
+  }, [open, creditor]); // eslint-disable-line
+
+  const IS = { background:'var(--bg-2)', border:'1px solid var(--line)', borderRadius:8, padding:'8px 12px', fontSize:13, color:'var(--ink-1)', fontFamily:'inherit', width:'100%', outline:'none', boxSizing:'border-box' };
+  const LS = { fontSize:12, color:'var(--ink-3)', marginBottom:5, display:'block' };
+  const amt = Number(amount)||0;
+  const out = Number(stat?.outstanding)||0;
+  const afterOut = Math.max(0, out - amt);
+  const over = amt > out && out > 0;
+
+  return (
+    <window.Modal open={open} onClose={onClose} title={'บันทึกจ่าย' + (creditor?.creditor ? ' · ' + creditor.creditor : '')} width={440}
+      footer={<div style={{ display:'flex', gap:8, justifyContent:'flex-end' }}>
+        <button className="btn btn-ghost" onClick={onClose}>ยกเลิก</button>
+        <button className="btn btn-accent" onClick={()=>onSave(amt, date, note)}><Icon name="save" size={13}/> บันทึกจ่าย</button>
+      </div>}>
+      <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
+        <div style={{ padding:'8px 12px', borderRadius:8, background:'rgba(220,38,38,0.06)', border:'1px solid rgba(220,38,38,0.18)' }}>
+          <div className="row between"><span className="text-small text-muted">ยอดค้างปัจจุบัน</span><span className="mono" style={{ fontWeight:700, color:'#dc2626' }}>฿{fmt(out)}</span></div>
+          {Number(creditor?.monthlyPayment)>0 && <div className="row between" style={{ marginTop:3 }}><span className="text-small text-muted">ค่างวดปกติ/เดือน</span><span className="mono text-small">฿{fmt(Number(creditor.monthlyPayment))}</span></div>}
+        </div>
+        <div style={{ textAlign:'center' }}>
+          <label style={{ ...LS, textAlign:'center' }}>ยอดที่จ่าย (บาท) — พิมพ์ได้ตามจริง</label>
+          <div style={{ display:'inline-flex', alignItems:'baseline', gap:6, borderBottom:'2px solid var(--accent)', padding:'0 10px 6px' }}>
+            <span style={{ fontSize:20, fontWeight:700, color:'var(--accent)' }}>฿</span>
+            <window.MoneyInput value={amount} onChange={setAmount} placeholder="0"
+              style={{ fontSize:30, fontWeight:700, textAlign:'center', border:'none', background:'transparent', outline:'none', width:'min(50vw,170px)', fontFamily:'JetBrains Mono, monospace', color:'var(--ink-1)', padding:0 }} />
+          </div>
+          <div style={{ display:'flex', gap:6, justifyContent:'center', flexWrap:'wrap', marginTop:10 }}>
+            {Number(creditor?.monthlyPayment)>0 && <button type="button" className="btn btn-ghost btn-sm" onClick={()=>setAmount(String(Number(creditor.monthlyPayment)))}>ค่างวดปกติ</button>}
+            {out>0 && <button type="button" className="btn btn-ghost btn-sm" onClick={()=>setAmount(String(Math.round(out*100)/100))}>จ่ายปิดยอด ฿{fmt(out)}</button>}
+          </div>
+        </div>
+        <div style={{ display:'grid', gridTemplateColumns:'1fr', gap:14 }}>
+          <div><label style={LS}><Icon name="calendar" size={12}/> วันที่จ่าย</label><input type="date" style={IS} value={date} onChange={e=>setDate(e.target.value)} /></div>
+          <div><label style={LS}>หมายเหตุ (ถ้ามี)</label><input style={IS} value={note} onChange={e=>setNote(e.target.value)} placeholder="เช่น จ่ายเพิ่ม 2 งวด / โปะต้น" /></div>
+        </div>
+        {amt>0 && (
+          <div style={{ padding:'8px 12px', borderRadius:8, background:'var(--bg-2)' }}>
+            <div className="row between"><span className="text-small text-muted">ยอดค้างหลังจ่าย</span><span className="mono" style={{ fontWeight:700, color: afterOut<=0?'#16a34a':'var(--ink-1)' }}>฿{fmt(afterOut)}{afterOut<=0 && ' · ปิดยอดแล้ว ✓'}</span></div>
+            {over && <div className="text-small" style={{ color:'#ca8a04', marginTop:4 }}>⚠ ยอดจ่ายเกินยอดค้าง — ระบบจะปิดยอดที่ ฿{fmt(out)} (ส่วนเกินจะถือว่าจ่ายครบ)</div>}
+          </div>
+        )}
       </div>
     </window.Modal>
   );
@@ -6499,36 +6572,54 @@ window.CompanyFinanceView = function CompanyFinanceView() {
   const [profitOpen, setProfitOpen] = useState(false);
   const [expReportOpen, setExpReportOpen] = useState(false);
   const [credModal, setCredModal] = useState({ open:false, initial:null });
+  const [payModal, setPayModal]   = useState({ open:false, creditor:null }); // บันทึกจ่ายเจ้าหนี้ (พิมพ์ยอดเอง)
+  const [credHistId, setCredHistId] = useState(null); // เจ้าหนี้ที่กางดูประวัติจ่าย
   const [recModal, setRecModal]   = useState({ open:false, initial:null });
   const [showAllExp, setShowAllExp] = useState(false); // รายการรายจ่าย: ย่อเหลือ 7 วันล่าสุด
 
   // ── เจ้าหนี้ / เงินกู้ ─────────────────────────────
-  const creditors = (app.companyCreditors || []).slice().sort((a,b)=>{
-    const ao=(Number(a.totalInstallments)-Number(a.paidInstallments))>0?0:1;
-    const bo=(Number(b.totalInstallments)-Number(b.paidInstallments))>0?0:1;
-    if (ao!==bo) return ao-bo; // ที่ยังค้างขึ้นก่อน
-    return (b.monthlyPayment*(b.totalInstallments-b.paidInstallments)) - (a.monthlyPayment*(a.totalInstallments-a.paidInstallments));
-  });
+  // credStat: คิดยอดค้างจาก "แผนผ่อนรวม" − "ยอดจ่ายจริง"
+  //   ยอดจ่ายจริง = งวดเดิมแบบนับ (paidInstallments × ค่างวด) + ยอดที่พิมพ์เอง (meta.payments)
+  //   → รองรับเดือนที่จ่ายมากกว่า/น้อยกว่าค่างวด
   const credStat = (c) => {
-    const total = Math.max(0, Math.round(Number(c.totalInstallments)||0));
-    const paid  = Math.max(0, Math.min(Math.round(Number(c.paidInstallments)||0), total));
-    const remain = total - paid;
+    const total   = Math.max(0, Math.round(Number(c.totalInstallments)||0));
     const monthly = Number(c.monthlyPayment)||0;
-    const outstanding = monthly * remain;
-    const totalRepay = monthly * total;
+    const legacyCount = Math.max(0, Math.round(Number(c.paidInstallments)||0));
+    const payments = Array.isArray(c.meta && c.meta.payments) ? c.meta.payments : [];
+    const payTotal = payments.reduce((s,p)=>s+(Number(p&&p.amount)||0),0);
+    const totalRepay = monthly * total;                 // แผนผ่อนรวมทั้งหมด
+    const paidAmount = monthly*legacyCount + payTotal;   // จ่ายจริงสะสม
+    const outstanding = Math.max(0, totalRepay - paidAmount);
     const interest = Math.max(0, totalRepay - (Number(c.principal)||0));
-    const pct = total>0 ? Math.round(paid/total*100) : 0;
+    const pct = totalRepay>0 ? Math.min(100, Math.round(paidAmount/totalRepay*100)) : 0;
+    const paidEquiv  = monthly>0 ? paidAmount/monthly : 0;              // งวดเทียบเท่า
+    const remainEquiv= monthly>0 ? Math.max(0, outstanding/monthly) : 0;
+    const done = totalRepay>0 && outstanding<=0.005;
     let nextDue = '';
-    if (c.startDate && remain>0) { const d=new Date(c.startDate+'T00:00:00'); d.setMonth(d.getMonth()+paid); nextDue=d.toISOString().slice(0,10); }
-    return { total, paid, remain, monthly, outstanding, totalRepay, interest, pct, nextDue, done: remain===0 && total>0 };
+    if (c.startDate && !done) { const d=new Date(c.startDate+'T00:00:00'); d.setMonth(d.getMonth()+Math.floor(paidEquiv)); nextDue=d.toISOString().slice(0,10); }
+    return { total, monthly, totalRepay, paidAmount, payTotal, payments, legacyCount, outstanding, interest, pct, paidEquiv, remainEquiv, nextDue, done };
   };
+  const creditors = (app.companyCreditors || []).slice().sort((a,b)=>{
+    const sa=credStat(a), sb=credStat(b);
+    const ao=sa.outstanding>0?0:1, bo=sb.outstanding>0?0:1;
+    if (ao!==bo) return ao-bo;            // ที่ยังค้างขึ้นก่อน
+    return sb.outstanding - sa.outstanding; // ค้างมากขึ้นก่อน
+  });
   const credOutstandingTotal = creditors.reduce((s,c)=>s+credStat(c).outstanding, 0);
-  const credMonthlyTotal = creditors.reduce((s,c)=>{ const st=credStat(c); return s + (st.remain>0 ? st.monthly : 0); }, 0);
-  const payInstallment = (c) => {
-    const st = credStat(c);
-    if (st.remain<=0) return;
-    app.updateCompanyCreditor(c.id, { paidInstallments: st.paid + 1 });
-    app.pushToast(`บันทึกชำระงวดที่ ${st.paid+1}/${st.total} ของ ${c.creditor} แล้ว`);
+  const credMonthlyTotal = creditors.reduce((s,c)=>{ const st=credStat(c); return s + (st.outstanding>0 ? st.monthly : 0); }, 0);
+  const genPayId = () => 'pay_' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+  const savePayment = (c, amount, date, note) => {
+    const amt = Number(amount)||0;
+    if (amt<=0) return app.pushToast('ระบุยอดจ่ายให้ถูกต้อง', 'error');
+    const payments = (Array.isArray(c.meta && c.meta.payments) ? c.meta.payments : []).slice();
+    payments.push({ id: genPayId(), date: date || todayStr(), amount: amt, note: (note||'').trim() });
+    app.updateCompanyCreditor(c.id, { meta: { ...(c.meta||{}), payments } });
+    app.pushToast(`บันทึกจ่าย ฿${fmt(amt)} ให้ ${c.creditor} แล้ว`);
+  };
+  const deletePayment = (c, payId) => {
+    const payments = (Array.isArray(c.meta && c.meta.payments) ? c.meta.payments : []).filter(p=>p.id!==payId);
+    app.updateCompanyCreditor(c.id, { meta: { ...(c.meta||{}), payments } });
+    app.pushToast('ลบรายการจ่ายแล้ว');
   };
 
   const bounds = useMemo(() => {
@@ -6843,13 +6934,42 @@ window.CompanyFinanceView = function CompanyFinanceView() {
                   </div>
                 </div>
                 <div style={{ margin:'10px 0 6px' }}>
-                  <div className="text-small text-muted" style={{ marginBottom:4 }}>ชำระแล้ว {st.paid}/{st.total} งวด ({st.pct}%){st.nextDue && <> · งวดถัดไปครบกำหนด {fmtDate(st.nextDue)}</>}</div>
+                  <div className="text-small text-muted" style={{ marginBottom:4 }}>
+                    จ่ายแล้ว ฿{fmt(st.paidAmount)} / ฿{fmt(st.totalRepay)} ({st.pct}%)
+                    {st.monthly>0 && <> · ~{st.paidEquiv.toFixed(st.paidEquiv%1?1:0)}/{st.total} งวด</>}
+                    {!st.done && st.nextDue && <> · ครบกำหนดถัดไป {fmtDate(st.nextDue)}</>}
+                  </div>
                   <div style={{ background:'var(--bg-2)', borderRadius:99, height:8, overflow:'hidden' }}>
                     <div style={{ height:8, borderRadius:99, background: st.done?'#16a34a':'var(--accent)', width: st.pct+'%' }} />
                   </div>
                 </div>
+
+                {/* ประวัติการจ่าย (พิมพ์ยอดเอง) — กางดู/ลบได้ */}
+                {st.payments.length>0 && (
+                  <div style={{ marginTop:6 }}>
+                    <button className="btn-link text-small" style={{ background:'none', border:'none', padding:0, cursor:'pointer', color:'var(--accent-ink)' }}
+                      onClick={()=>setCredHistId(credHistId===c.id?null:c.id)}>
+                      {credHistId===c.id?'▾':'▸'} ประวัติการจ่าย {st.payments.length} ครั้ง (฿{fmt(st.payTotal)})
+                    </button>
+                    {credHistId===c.id && (
+                      <div style={{ marginTop:6, display:'flex', flexDirection:'column', gap:4, borderTop:'1px solid var(--line)', paddingTop:6 }}>
+                        {st.payments.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).map(p=>(
+                          <div key={p.id} className="row between" style={{ fontSize:12.5, gap:8 }}>
+                            <span className="text-muted">{fmtDate(p.date)}{p.note?' · '+p.note:''}</span>
+                            <span style={{ display:'inline-flex', alignItems:'center', gap:8 }}>
+                              <span className="mono" style={{ fontWeight:600 }}>฿{fmt(p.amount)}</span>
+                              <button title="ลบรายการจ่ายนี้" onClick={()=>{ if(confirm(`ลบรายการจ่าย ฿${fmt(p.amount)} วันที่ ${fmtDate(p.date)}?`)) deletePayment(c, p.id); }}
+                                style={{ background:'none', border:'none', cursor:'pointer', color:'var(--danger)', padding:2, lineHeight:0 }}><Icon name="trash" size={12}/></button>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="row gap-8" style={{ justifyContent:'flex-end', marginTop:8 }}>
-                  {!st.done && <button className="btn btn-accent btn-sm" onClick={()=>payInstallment(c)}><Icon name="check" size={13}/> จ่ายงวดนี้</button>}
+                  {!st.done && <button className="btn btn-accent btn-sm" onClick={()=>setPayModal({ open:true, creditor:c })}><Icon name="money" size={13}/> บันทึกจ่าย</button>}
                   <button className="btn btn-ghost btn-sm" onClick={()=>setCredModal({ open:true, initial:c })}><Icon name="edit" size={13}/> แก้ไข</button>
                   <button className="btn btn-ghost btn-sm" style={{ color:'var(--danger)' }} onClick={()=>{ if(confirm(`ลบเจ้าหนี้ "${c.creditor}"?`)){ app.deleteCompanyCreditor(c.id); app.pushToast('ลบเจ้าหนี้แล้ว'); } }}><Icon name="trash" size={13}/> ลบ</button>
                 </div>
@@ -6865,6 +6985,9 @@ window.CompanyFinanceView = function CompanyFinanceView() {
       <CompanyExpenseReportModal open={expReportOpen} onClose={()=>setExpReportOpen(false)} />
       <ProfitReportModal open={profitOpen} onClose={()=>setProfitOpen(false)} />
       <CreditorModal open={credModal.open} initial={credModal.initial} onClose={()=>setCredModal({ open:false, initial:null })} />
+      <CreditorPayModal open={payModal.open} creditor={payModal.creditor} stat={payModal.creditor?credStat(payModal.creditor):null}
+        onClose={()=>setPayModal({ open:false, creditor:null })}
+        onSave={(amt,date,note)=>{ savePayment(payModal.creditor, amt, date, note); setPayModal({ open:false, creditor:null }); }} />
       <RecurringModal open={recModal.open} initial={recModal.initial} onClose={()=>setRecModal({ open:false, initial:null })} />
     </>
   );
