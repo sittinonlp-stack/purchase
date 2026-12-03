@@ -3572,8 +3572,15 @@ function doExportExcel(records, projects, fromDate, toDate, projId) {
 
   const getProj  = id => projects.find(p => p.id === id);
   const isInc = r => window.isIncome(r);
-  const expenseRecs = filtered.filter(r => !isInc(r));
+  // ให้ตรงกับแดชบอร์ด: เฉพาะบิลที่อนุมัติแล้ว + มีต้นทุนจริงในช่วง (บิลแบ่งงวด = เฉพาะงวดที่จ่าย)
+  const expenseRecs = filtered.filter(r => !isInc(r) && countsInDashboard(r) && costPostedInRange(r, fromDate, toDate) > 0);
   const incomeRecs  = filtered.filter(isInc);
+  const effTotals = (r) => {
+    const t = computeTotals(r);
+    const posted = costPostedInRange(r, fromDate, toDate);
+    const ratio = t.total > 0 ? posted / t.total : 0;
+    return { subTotal: t.subTotal * ratio, vat: t.vat * ratio, wht: t.wht * ratio, total: posted };
+  };
   const typeLabelByKey = t => t === 'material' ? 'วัสดุ/อุปกรณ์'
     : t === 'machine' ? 'เช่าเครื่องจักร'
     : t === 'lump-labor' ? 'ค่าแรงเหมาจ่าย'
@@ -3596,7 +3603,7 @@ function doExportExcel(records, projects, fromDate, toDate, projId) {
   typeKeys.forEach(t => {
     const recs = expenseRecs.filter(r => r.type === t);
     if (!recs.length) return;
-    const tots = recs.map(r => computeTotals(r));
+    const tots = recs.map(r => effTotals(r));
     const sub = tots.reduce((s, x) => s + x.subTotal, 0);
     const vat = tots.reduce((s, x) => s + x.vat, 0);
     const wht = tots.reduce((s, x) => s + x.wht, 0);
@@ -3615,7 +3622,7 @@ function doExportExcel(records, projects, fromDate, toDate, projId) {
   const byP = {};
   expenseRecs.forEach(r => {
     if (!byP[r.projectId]) byP[r.projectId] = { mat:0, mach:0, labor:0, count:0 };
-    const tot = computeTotals(r).total;
+    const tot = effTotals(r).total;
     if (r.type === 'material') byP[r.projectId].mat += tot;
     else if (r.type === 'machine') byP[r.projectId].mach += tot;
     else byP[r.projectId].labor += tot;
@@ -3632,7 +3639,7 @@ function doExportExcel(records, projects, fromDate, toDate, projId) {
   const rows1 = [
     ['รายงานสรุปการจัดซื้อและต้นทุนโครงการก่อสร้าง'],
     [`ช่วงเวลา: ${fromDate}  ถึง  ${toDate}     โครงการ: ${projName}`],
-    [`จำนวนรายการในรายงาน: ${filtered.length} รายการ     สร้างรายงานเมื่อ: ${now}`],
+    [`จำนวนรายการในรายงาน: ${expenseRecs.length + incomeRecs.length} รายการ (เฉพาะบิลที่อนุมัติแล้ว · บิลแบ่งงวด = เฉพาะงวดที่จ่าย)     สร้างรายงานเมื่อ: ${now}`],
     [],
     ['สรุปยอดรายจ่ายแยกตามประเภท'],
     ['ประเภทรายการ', 'จำนวน (บิล)', 'ยอดก่อน VAT (฿)', 'VAT (฿)', 'หัก ณ ที่จ่าย (฿)', 'ยอดสุทธิ (฿)'],
@@ -3669,8 +3676,8 @@ function doExportExcel(records, projects, fromDate, toDate, projId) {
     ['เลขที่บิล','วันที่','ประเภท','โครงการ','รหัสโครงการ',
      'ผู้ขาย / ทีมช่าง','ยอดก่อน VAT (฿)','VAT (฿)',
      'หัก ณ ที่จ่าย (฿)','หักมัดจำ (฿)','หักงวดงาน (฿)','ยอดสุทธิ (฿)','หมายเหตุ'],
-    ...filtered.map(r => {
-      const t = computeTotals(r);
+    ...[...expenseRecs, ...incomeRecs].map(r => {
+      const t = isInc(r) ? computeTotals(r) : effTotals(r);
       const p = getProj(r.projectId);
       return [
         r.docNo, r.date, rowLabel(r),
@@ -3700,7 +3707,7 @@ function doExportExcel(records, projects, fromDate, toDate, projId) {
     const mon = new Date(d); mon.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1));
     const wk = mon.toISOString().slice(0, 10);
     if (!byWeek[wk]) byWeek[wk] = { mat:0, mach:0, labor:0, count:0 };
-    const tot = computeTotals(r).total;
+    const tot = effTotals(r).total;
     if (r.type === 'material') byWeek[wk].mat += tot;
     else if (r.type === 'machine') byWeek[wk].mach += tot;
     else byWeek[wk].labor += tot;
@@ -3734,8 +3741,17 @@ function doExportPDF(records, projects, fromDate, toDate, projId, includeDetails
 
   const getProj   = id => projects.find(p => p.id === id);
   const isInc       = r => window.isIncome(r);
-  const expenseRecs = filtered.filter(r => !isInc(r));
+  // ให้ตรงกับแดชบอร์ด: นับเฉพาะบิลที่อนุมัติแล้ว (countsInDashboard) และมีต้นทุนเกิดจริงในช่วง
+  // (บิลแบ่งงวด = เฉพาะงวดที่จ่ายในช่วง · บิลรออนุมัติ = ไม่นับ)
+  const expenseRecs = filtered.filter(r => !isInc(r) && countsInDashboard(r) && costPostedInRange(r, fromDate, toDate) > 0);
   const incomeRecs  = filtered.filter(isInc);
+  // ยอดของแต่ละบิลตามที่เกิดขึ้นจริงในช่วง (สเกลตามสัดส่วนงวดที่จ่าย) — ให้ยอดรวมตรงกับแดชบอร์ด
+  const effTotals = (r) => {
+    const t = computeTotals(r);
+    const posted = costPostedInRange(r, fromDate, toDate);
+    const ratio = t.total > 0 ? posted / t.total : 0;
+    return { subTotal: t.subTotal * ratio, vat: t.vat * ratio, wht: t.wht * ratio, total: posted };
+  };
   const typeLbl   = t => t==='material'?'วัสดุ/อุปกรณ์':t==='machine'?'เช่าเครื่องจักร':t==='lump-labor'?'ค่าแรงเหมาจ่าย':t==='other'?'ค่าใช้จ่ายอื่นๆ':'ค่าแรงรายวัน';
   const rowLbl    = r => isInc(r) ? 'รายรับ' : typeLbl(r.type);
   const typeClr   = t => t==='material'?'#d97706':t==='machine'?'#0ea5e9':t==='other'?'#6366f1':'#8b5cf6';
@@ -3756,7 +3772,7 @@ function doExportPDF(records, projects, fromDate, toDate, projId, includeDetails
   const typeSummary = typeKeys.map(t => {
     const recs = expenseRecs.filter(r=>r.type===t);
     if(!recs.length) return null;
-    const tots = recs.map(r=>computeTotals(r));
+    const tots = recs.map(r=>effTotals(r));
     const sub=tots.reduce((s,x)=>s+x.subTotal,0);
     const vat=tots.reduce((s,x)=>s+x.vat,0);
     const wht=tots.reduce((s,x)=>s+x.wht,0);
@@ -3776,7 +3792,7 @@ function doExportPDF(records, projects, fromDate, toDate, projId, includeDetails
   const byP = {};
   expenseRecs.forEach(r=>{
     if(!byP[r.projectId]) byP[r.projectId]={mat:0,mach:0,labor:0,count:0};
-    const tot=computeTotals(r).total;
+    const tot=effTotals(r).total;
     if(r.type==='material') byP[r.projectId].mat+=tot;
     else if(r.type==='machine') byP[r.projectId].mach+=tot;
     else byP[r.projectId].labor+=tot;
@@ -3790,7 +3806,7 @@ function doExportPDF(records, projects, fromDate, toDate, projId, includeDetails
     const mon=new Date(d); mon.setDate(d.getDate()-(dow===0?6:dow-1));
     const wk=mon.toISOString().slice(0,10);
     if(!byWeek[wk]) byWeek[wk]={mat:0,mach:0,labor:0,count:0,label:fmtD(wk)};
-    const tot=computeTotals(r).total;
+    const tot=effTotals(r).total;
     if(r.type==='material') byWeek[wk].mat+=tot;
     else if(r.type==='machine') byWeek[wk].mach+=tot;
     else byWeek[wk].labor+=tot;
@@ -3841,7 +3857,7 @@ function doExportPDF(records, projects, fromDate, toDate, projId, includeDetails
 
   const detailRows = !includeDetails ? '' : expenseRecs.map((r,i)=>{
     const p=getProj(r.projectId);
-    const tot=computeTotals(r).total;
+    const tot=effTotals(r).total;
     return `<tr class="${i%2===0?'alt':''}">
       <td class="mono" style="font-size:10px">${r.docNo}</td>
       <td style="white-space:nowrap">${fmtD(r.date)}</td>
@@ -3946,7 +3962,7 @@ tfoot td{padding:10px 14px;background:#1c1917;color:#fff;font-weight:600;font-si
   <div class="header-right">
     <div>📅 ช่วงเวลา: <strong>${fmtD(fromDate)} – ${fmtD(toDate)}</strong></div>
     <div>🏗 โครงการ: <strong>${projName}</strong></div>
-    <div>จำนวนรายการ: <strong>${filtered.length} บิล</strong></div>
+    <div>จำนวนรายการ: <strong>${expenseRecs.length + incomeRecs.length} บิล</strong></div>
     <div>สร้างเมื่อ: <strong>${now}</strong></div>
   </div>
 </div>
@@ -3961,7 +3977,7 @@ tfoot td{padding:10px 14px;background:#1c1917;color:#fff;font-weight:600;font-si
   <div class="kpi accent">
     <div class="kpi-label">ยอดจ่ายสุทธิรวม</div>
     <div class="kpi-value">฿${fmtN(gNet)}</div>
-    <div class="kpi-sub">${expenseRecs.length} รายการรายจ่าย</div>
+    <div class="kpi-sub">${expenseRecs.length} รายการรายจ่าย · เฉพาะบิลที่อนุมัติแล้ว (บิลแบ่งงวด = เฉพาะงวดที่จ่าย)</div>
   </div>
   <div class="kpi" style="background:${netBalance>=0?'#ecfdf5':'#fef2f2'};border-color:${netBalance>=0?'#a7f3d0':'#fecaca'}">
     <div class="kpi-label" style="color:${netBalance>=0?'#059669':'#dc2626'}">คงเหลือสุทธิ (รับ−จ่าย)</div>
