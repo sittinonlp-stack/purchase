@@ -974,12 +974,21 @@ function handleIncomeContractSubmit(app, form, onSubmit) {
     const con = (app.incomeContracts || []).find(c => c.id === contractId);
     installments = con ? con.installments : [];
   }
-  const next = installments.map(g => form.receiveIds.includes(g.id)
-    ? { ...g, receivedDocId: recId, receivedDocNo: form.docNo, receivedDate: form.date } : g);
+  // ยอดรับจริงของงวด (กรณีงานลด/เพิ่มใน BOQ) — ถ้าไม่ได้พิมพ์แก้ ใช้ยอดงวดตามสัญญา
+  const recvAmt = form.receiveAmounts || {};
+  const effAmt = (g) => { const ov = recvAmt[g.id]; return (ov === undefined || ov === '' || ov === null) ? Number(g.amount || 0) : Number(ov || 0); };
+  const next = installments.map(g => {
+    if (!form.receiveIds.includes(g.id)) return g;
+    const amt = effAmt(g);
+    const patch = { ...g, amount: amt, receivedDocId: recId, receivedDocNo: form.docNo, receivedDate: form.date };
+    // เก็บยอดงวดตามสัญญาเดิมไว้อ้างอิง ครั้งแรกที่มีการปรับยอด
+    if (amt !== Number(g.amount || 0) && g.contractAmount == null) patch.contractAmount = Number(g.amount || 0);
+    return patch;
+  });
   const allRec = next.length > 0 && next.every(incGvdReceived);
   app.updateIncomeContract(contractId, { installments: next, total: next.reduce((s, g) => s + Number(g.amount || 0), 0), status: allRec ? 'closed' : 'open' });
   const items = installments.filter(g => form.receiveIds.includes(g.id))
-    .map(g => ({ id: newId(), name: g.detail || 'งวดรับเงิน', categoryId: '', qty: 1, unit: 'งวด', price: Number(g.amount || 0) }));
+    .map(g => ({ id: newId(), name: g.detail || 'งวดรับเงิน', categoryId: '', qty: 1, unit: 'งวด', price: effAmt(g) }));
   onSubmit({ ...form, id: recId, incomeContractId: contractId, items });
   return true;
 }
@@ -994,15 +1003,25 @@ function IncomeContractSection({ form, set }) {
   const inst = existing ? existing.installments : (draft.installments || []);
   const total = inst.reduce((s, g) => s + Number(g.amount || 0), 0);
   const receiveIds = form.receiveIds || [];
+  const recvAmt = form.receiveAmounts || {};
+  // ยอดรับจริงของงวด = ยอดที่พิมพ์แก้ไว้ (ถ้ามี) ไม่งั้นใช้ยอดงวดตามสัญญา — ใช้กรณีมีงานลด/เพิ่มใน BOQ
+  const effAmt = (g, amts = recvAmt) => { const ov = amts[g.id]; return (ov === undefined || ov === '' || ov === null) ? Number(g.amount || 0) : Number(ov || 0); };
   const receivedTotal = inst.filter(incGvdReceived).reduce((s, g) => s + Number(g.amount || 0), 0);
   const outstanding = total - receivedTotal;
-  const selectedTotal = inst.filter(g => receiveIds.includes(g.id)).reduce((s, g) => s + Number(g.amount || 0), 0);
+  const selectedTotal = inst.filter(g => receiveIds.includes(g.id)).reduce((s, g) => s + effAmt(g), 0);
 
-  const syncItems = (ids) => {
-    const items = inst.filter(g => ids.includes(g.id)).map(g => ({ id: newId(), name: g.detail || 'งวดรับเงิน', categoryId: '', qty: 1, unit: 'งวด', price: Number(g.amount || 0) }));
+  const buildItems = (ids, amts = recvAmt) => inst.filter(g => ids.includes(g.id)).map(g => ({ id: newId(), name: g.detail || 'งวดรับเงิน', categoryId: '', qty: 1, unit: 'งวด', price: effAmt(g, amts) }));
+  const syncItems = (ids, amts = recvAmt) => {
+    const items = buildItems(ids, amts);
     set({ receiveIds: ids, items: items.length ? items : [{ id: newId(), name: '', categoryId: '', qty: 1, unit: 'งวด', price: 0 }] });
   };
   const toggleReceive = (g) => { if (incGvdReceived(g)) return; syncItems(receiveIds.includes(g.id) ? receiveIds.filter(x => x !== g.id) : [...receiveIds, g.id]); };
+  // พิมพ์แก้ยอดรับจริงของงวด (งานลด/เพิ่มใน BOQ) แล้วรีเฟรชรายการในบิลถ้างวดนั้นถูกติ๊กอยู่
+  const setRecvAmt = (g, v) => {
+    const nextAmts = { ...recvAmt, [g.id]: v };
+    if (receiveIds.includes(g.id)) set({ receiveAmounts: nextAmts, items: buildItems(receiveIds, nextAmts) });
+    else set({ receiveAmounts: nextAmts });
+  };
   const toggleHistorical = (g) => { const on = !g.receivedHistorical; updDraftGvd(g.id, { receivedHistorical: on, receivedDate: on ? todayStr() : '' }); if (on && receiveIds.includes(g.id)) syncItems(receiveIds.filter(x => x !== g.id)); };
   const enableNew = () => set({ useIncomeContract: true, incomeContractId: '', incomeContractDraft: { title: form.vendor || '', installments: [{ id: newId(), detail: '', amount: '', receivedDocId: null }] }, receiveIds: [] });
   const chooseExisting = (c) => {
@@ -1104,7 +1123,15 @@ function IncomeContractSection({ form, set }) {
                 ? <span style={{ flex: '1 1 130px', minWidth: 0, fontSize: 13 }}>{g.detail || '—'}</span>
                 : <input className="input" style={{ flex: '1 1 120px', minWidth: 0 }} placeholder="รายละเอียดงวด (เช่น เสร็จฐานราก)" value={g.detail} onChange={e => updDraftGvd(g.id, { detail: e.target.value })} />}
               {existing
-                ? <span className="mono" style={{ fontWeight: 600 }}>฿{fmt(g.amount)}</span>
+                ? (selected && !received
+                    ? <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-3)', textDecoration: 'line-through' }} title="ยอดงวดตามสัญญา">฿{fmt(g.amount)}</span>
+                        <div className="input-affix" style={{ width: 120 }} title="ยอดรับจริงของงวดนี้ — แก้ได้ถ้ามีงานลด/เพิ่มใน BOQ">
+                          <div className="input-affix-prefix">฿</div>
+                          <window.MoneyInput className="input mono" placeholder="ยอดรับจริง" value={recvAmt[g.id] !== undefined ? recvAmt[g.id] : g.amount} onChange={v => setRecvAmt(g, v)} />
+                        </div>
+                      </div>
+                    : <span className="mono" style={{ fontWeight: 600 }}>฿{fmt(g.amount)}{g.contractAmount != null && Number(g.contractAmount) !== Number(g.amount || 0) ? <span style={{ fontSize: 10.5, color: 'var(--ink-3)', fontWeight: 400, marginLeft: 4 }}>(สัญญา ฿{fmt(g.contractAmount)})</span> : null}</span>)
                 : <div className="input-affix" style={{ width: 120 }}><div className="input-affix-prefix">฿</div><window.MoneyInput className="input mono" placeholder="ยอด" value={g.amount} onChange={v => updDraftGvd(g.id, { amount: v })} /></div>}
               {byBill ? (
                 <button type="button" className="badge" style={{ background: 'var(--info-soft)', color: '#1a4fb0', cursor: 'pointer' }} onClick={() => app.setDetailId(g.receivedDocId)} title="เปิดดูบันทึกรายรับของงวดนี้">รับแล้ว · {g.receivedDocNo || 'ดูบิล'}</button>
@@ -1133,7 +1160,7 @@ function IncomeContractSection({ form, set }) {
       </div>
       {existing && editMode
         ? <div className="text-small" style={{ marginTop: 8, color: 'var(--accent-ink)' }}>🔧 โหมดแก้ไข: ติ๊ก "รับแล้ว (ยกมา)" ให้งวดที่รับเงินไปแล้วแต่ลืมติ๊ก (ไม่สร้างบิลใหม่) · กดซ้ำเพื่อยกเลิก · งวดที่ผูกกับบิลจริง (รับแล้ว · เลขบิล) แก้ที่นี่ไม่ได้ ต้องไปแก้ที่บิลนั้น</div>
-        : <div className="text-small text-muted" style={{ marginTop: 8 }}>ยอดรายรับบิลนี้ = งวดที่ติ๊ก "รับงวดนี้" · รอบถัดไปสร้างบันทึกใหม่แล้วกด "เลือกงวดงานลูกค้าเดิม" · งวดที่รับแล้วคลิกดูบิลได้</div>}
+        : <div className="text-small text-muted" style={{ marginTop: 8 }}>ยอดรายรับบิลนี้ = งวดที่ติ๊ก "รับงวดนี้" · ติ๊กงวดแล้วพิมพ์แก้ "ยอดรับจริง" ได้ถ้ามีงานลด/เพิ่มใน BOQ (ยอดงวดจะไม่ตรงสัญญา) · รอบถัดไปสร้างบันทึกใหม่แล้วกด "เลือกงวดงานลูกค้าเดิม" · งวดที่รับแล้วคลิกดูบิลได้</div>}
     </div>
   );
 }
